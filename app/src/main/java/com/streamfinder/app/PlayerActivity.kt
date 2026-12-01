@@ -130,7 +130,7 @@ class PlayerActivity : AppCompatActivity() {
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.INVISIBLE
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                setImmersive(true)
+                setFullscreenUi(true)
             }
 
             override fun onHideCustomView() {
@@ -175,10 +175,10 @@ class PlayerActivity : AppCompatActivity() {
         customView = null
         customViewCallback = null
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        setImmersive(false)
+        setFullscreenUi(false)
     }
 
-    private fun setImmersive(on: Boolean) {
+    private fun setFullscreenUi(on: Boolean) {
         WindowCompat.setDecorFitsSystemWindows(window, !on)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (on) {

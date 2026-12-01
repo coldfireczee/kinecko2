@@ -8,10 +8,10 @@ import org.jsoup.nodes.Element
 class BombujScraper {
 
     companion object {
-        private const val BASE_URL = "https://bombuj.eu"
+        private const val BASE_URL = "https://bombuj.si"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        private const val REFERER = "https://bombuj.eu/"
+        private const val REFERER = "https://bombuj.si/"
         private const val TIMEOUT = 15000
     }
 

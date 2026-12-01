@@ -76,6 +76,14 @@ class BombujScraper {
 
     // ==================== HLEDÁNÍ ====================
 
+    /** Adresa stránky, na které se pro danou kategorii hledá přes WebSearcher. */
+    fun searchPageUrl(category: String): String =
+        if (category == CATEGORY_SERIAL) SERIES_HOME else MOVIES_HOME
+
+    /** Rozparsuje HTML našeptávače (z WebSearcher) na položky dané kategorie. */
+    fun parseSearchHtml(html: String, baseUrl: String, category: String): List<VideoItem> =
+        parseItems(Jsoup.parse(html, baseUrl), null).filter { it.category == category }
+
     fun searchMovies(query: String): List<VideoItem> =
         search(MOVIES_HOME, query, MOVIES_SEARCH_FALLBACK, CATEGORY_FILM)
 

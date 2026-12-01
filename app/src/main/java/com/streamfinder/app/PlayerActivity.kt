@@ -23,6 +23,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.streamfinder.app.web.AdBlocker
+import com.streamfinder.app.web.PlayerIsolator
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -35,6 +36,10 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var progress: ProgressBar
     private lateinit var blockedCounter: TextView
+    private lateinit var viewToggle: TextView
+
+    /** true = ukazuje se jen přehrávač, false = celá stránka bombuje */
+    private var playerOnly = true
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -50,6 +55,15 @@ class PlayerActivity : AppCompatActivity() {
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
         progress = findViewById(R.id.loadingProgress)
         blockedCounter = findViewById(R.id.blockedCounter)
+        viewToggle = findViewById(R.id.viewToggle)
+
+        playerOnly = savedInstanceState?.getBoolean("player_only", true) ?: true
+        updateToggleLabel()
+        viewToggle.setOnClickListener {
+            playerOnly = !playerOnly
+            updateToggleLabel()
+            webView.reload()
+        }
 
         title = intent.getStringExtra("video_title") ?: "Video"
         val pageUrl = intent.getStringExtra("video_url").orEmpty()
@@ -99,7 +113,7 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 progress.visibility = View.GONE
-                view.evaluateJavascript(AdBlocker.CLEANUP_JS, null)
+                injectScripts(view)
             }
         }
 
@@ -108,7 +122,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 progress.progress = newProgress
                 // Úklid spustíme už během načítání, ať překryv s reklamou ani neblikne.
-                if (newProgress in 60..99) view.evaluateJavascript(AdBlocker.CLEANUP_JS, null)
+                if (newProgress in 60..99) injectScripts(view)
             }
 
             // window.open / target=_blank → zahodit
@@ -129,6 +143,7 @@ class PlayerActivity : AppCompatActivity() {
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                 fullscreenContainer.visibility = View.VISIBLE
                 webView.visibility = View.INVISIBLE
+                viewToggle.visibility = View.GONE
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 setFullscreenUi(true)
             }
@@ -157,6 +172,15 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun injectScripts(view: WebView) {
+        view.evaluateJavascript(AdBlocker.CLEANUP_JS, null)
+        if (playerOnly) view.evaluateJavascript(PlayerIsolator.ISOLATE_JS, null)
+    }
+
+    private fun updateToggleLabel() {
+        viewToggle.text = if (playerOnly) "Celá stránka" else "Jen přehrávač"
+    }
+
     private fun countBlocked(): Boolean {
         val n = blocked.incrementAndGet()
         runOnUiThread {
@@ -171,6 +195,7 @@ class PlayerActivity : AppCompatActivity() {
         fullscreenContainer.removeView(view)
         fullscreenContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
+        viewToggle.visibility = View.VISIBLE
         customViewCallback?.onCustomViewHidden()
         customView = null
         customViewCallback = null
@@ -192,6 +217,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
+        outState.putBoolean("player_only", playerOnly)
     }
 
     override fun onPause() {

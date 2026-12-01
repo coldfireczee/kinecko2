@@ -15,9 +15,11 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.streamfinder.app.adapter.VideoAdapter
 import com.streamfinder.app.model.VideoItem
 import com.streamfinder.app.scraper.BombujScraper
+import com.streamfinder.app.web.WebSearcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -35,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var videoAdapter: VideoAdapter
     private lateinit var layoutManager: LinearLayoutManager
     private val scraper = BombujScraper()
+    private lateinit var webSearcher: WebSearcher
 
     private var currentCategory = "filmy"
     private var currentQuery = ""
@@ -52,6 +55,9 @@ class MainActivity : AppCompatActivity() {
         initViews()
         setupRecyclerView()
         setupListeners()
+
+        webSearcher = WebSearcher(this)
+        webSearcher.preload(scraper.searchPageUrl(BombujScraper.CATEGORY_FILM))
 
         // Hned po spuštění ukaž nejnovější filmy, ať obrazovka není prázdná.
         reload()
@@ -174,9 +180,7 @@ class MainActivity : AppCompatActivity() {
 
         loadJob = lifecycleScope.launch {
             try {
-                val results = withContext(Dispatchers.IO) {
-                    if (category == "filmy") scraper.searchMovies(query) else scraper.searchSeries(query)
-                }
+                val results = searchViaWeb(query, category)
                 if (results.isEmpty()) {
                     showEmpty("Nic nenalezeno pro \"$query\"")
                 } else {
@@ -193,6 +197,58 @@ class MainActivity : AppCompatActivity() {
                 hideLoading()
             }
         }
+    }
+
+    /**
+     * Hlavní cesta: vyhledávací pole webu ve skrytém WebView.
+     * U seriálů zkusí nejdřív serialy.bombuj.si, pak společné hledání na www.
+     * Když WebView selže úplně, zkusí přímý HTTP request (odhad parametrů).
+     */
+    private suspend fun searchViaWeb(query: String, category: String): List<VideoItem> {
+        val cat = if (category == "filmy") BombujScraper.CATEGORY_FILM else BombujScraper.CATEGORY_SERIAL
+        val pages = if (cat == BombujScraper.CATEGORY_SERIAL)
+            listOf(scraper.searchPageUrl(BombujScraper.CATEGORY_SERIAL), scraper.searchPageUrl(BombujScraper.CATEGORY_FILM))
+        else
+            listOf(scraper.searchPageUrl(BombujScraper.CATEGORY_FILM))
+
+        var lastError: Exception? = null
+        var webAnswered = false
+        for (page in pages) {
+            try {
+                val html = webSearcher.search(page, query)
+                val items = withContext(Dispatchers.Default) { scraper.parseSearchHtml(html, page, cat) }
+                Log.d("MainActivity", "Hledání přes web ($page): ${html.length} znaků HTML, ${items.size} položek")
+                if (items.isNotEmpty()) return items
+                if (html.isNotEmpty()) webAnswered = true
+            } catch (e: TimeoutCancellationException) {
+                Log.w("MainActivity", "Hledání přes web ($page) vypršelo")
+                lastError = Exception("Web neodpověděl včas")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MainActivity", "Hledání přes web ($page) selhalo", e)
+                lastError = e
+            }
+        }
+
+        // Web odpověděl, jen nic nenašel → opravdu nic není.
+        if (webAnswered) return emptyList()
+
+        // Záloha: přímý HTTP request
+        return try {
+            withContext(Dispatchers.IO) {
+                if (cat == BombujScraper.CATEGORY_FILM) scraper.searchMovies(query) else scraper.searchSeries(query)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw lastError ?: e
+        }
+    }
+
+    override fun onDestroy() {
+        if (::webSearcher.isInitialized) webSearcher.destroy()
+        super.onDestroy()
     }
 
     private fun onVideoItemClicked(videoItem: VideoItem) {

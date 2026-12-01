@@ -29,6 +29,23 @@
         android:visibility="gone" />
 
     <TextView
+        android:id="@+id/viewToggle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:background="#99000000"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:text="Celá stránka"
+        android:textColor="#CCFFFFFF"
+        android:textSize="12sp"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <TextView
         android:id="@+id/blockedCounter"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"

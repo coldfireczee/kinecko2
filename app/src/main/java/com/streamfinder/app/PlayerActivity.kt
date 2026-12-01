@@ -1,136 +1,213 @@
 package com.streamfinder.app
 
-import android.net.Uri
+import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Message
 import android.view.View
 import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.ui.PlayerView
-import com.streamfinder.app.scraper.BombujScraper
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.streamfinder.app.web.AdBlocker
+import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Otevře stránku filmu/seriálu na bombuj.si ve vestavěném prohlížeči a přehrává
+ * přímo v něm. Blokuje vyskakovací okna, přesměrování na cizí weby a reklamní domény.
+ */
 class PlayerActivity : AppCompatActivity() {
 
-    private lateinit var playerView: PlayerView
-    private lateinit var loadingProgress: ProgressBar
-    private lateinit var errorText: TextView
-    private var player: ExoPlayer? = null
-    private val scraper = BombujScraper()
+    private lateinit var webView: WebView
+    private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var progress: ProgressBar
+    private lateinit var blockedCounter: TextView
 
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private val blocked = AtomicInteger(0)
+
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_player)
-
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        playerView = findViewById(R.id.playerView)
-        loadingProgress = findViewById(R.id.loadingProgress)
-        errorText = findViewById(R.id.errorText)
+        webView = findViewById(R.id.webView)
+        fullscreenContainer = findViewById(R.id.fullscreenContainer)
+        progress = findViewById(R.id.loadingProgress)
+        blockedCounter = findViewById(R.id.blockedCounter)
 
-        val videoUrl = intent.getStringExtra("video_url") ?: ""
-        val videoTitle = intent.getStringExtra("video_title") ?: "Video"
+        title = intent.getStringExtra("video_title") ?: "Video"
+        val pageUrl = intent.getStringExtra("video_url").orEmpty()
 
-        title = videoTitle
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(webView, true) // přehrávače běží v iframech cizích domén
+        }
 
-        if (videoUrl.isNotEmpty()) {
-            loadAndPlayVideo(videoUrl)
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Vyskakovací okna: povolíme "více oken", ale v onCreateWindow je zahodíme.
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                val scheme = uri.scheme?.lowercase()
+                // intent://, market:// a podobné = skoro vždy reklama, která chce otevřít jinou appku
+                if (scheme in setOf("about", "blob", "data", "javascript")) return false
+                if (scheme != "http" && scheme != "https") return countBlocked()
+                // Hlavní okno smí zůstat jen na bombuji; přesměrování jinam = reklama.
+                if (request.isForMainFrame && !AdBlocker.isAllowedMainFrame(uri)) return countBlocked()
+                return false
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (AdBlocker.isAd(request.url)) {
+                    countBlocked()
+                    return AdBlocker.emptyResponse()
+                }
+                return null
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                progress.visibility = View.VISIBLE
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                progress.visibility = View.GONE
+                view.evaluateJavascript(AdBlocker.CLEANUP_JS, null)
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress.progress = newProgress
+                // Úklid spustíme už během načítání, ať překryv s reklamou ani neblikne.
+                if (newProgress in 60..99) view.evaluateJavascript(AdBlocker.CLEANUP_JS, null)
+            }
+
+            // window.open / target=_blank → zahodit
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                countBlocked()
+                return false
+            }
+
+            // Celá obrazovka pro video z přehrávače
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                fullscreenContainer.addView(view, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                fullscreenContainer.visibility = View.VISIBLE
+                webView.visibility = View.INVISIBLE
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                setImmersive(true)
+            }
+
+            override fun onHideCustomView() {
+                exitFullscreen()
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> exitFullscreen()
+                    webView.canGoBack() -> webView.goBack()
+                    else -> finish()
+                }
+            }
+        })
+
+        if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState)
+        } else if (pageUrl.isNotEmpty()) {
+            webView.loadUrl(pageUrl)
         } else {
-            showError("Neplatná URL videa")
+            finish()
         }
     }
 
-    private fun loadAndPlayVideo(pageUrl: String) {
-        loadingProgress.visibility = View.VISIBLE
+    private fun countBlocked(): Boolean {
+        val n = blocked.incrementAndGet()
+        runOnUiThread {
+            blockedCounter.visibility = View.VISIBLE
+            blockedCounter.text = "🛡 $n"
+        }
+        return true
+    }
 
-        lifecycleScope.launch {
-            try {
-                val streamUrl = withContext(Dispatchers.IO) {
-                    scraper.resolveVideoUrl(pageUrl)
-                }
+    private fun exitFullscreen() {
+        val view = customView ?: return
+        fullscreenContainer.removeView(view)
+        fullscreenContainer.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        customViewCallback?.onCustomViewHidden()
+        customView = null
+        customViewCallback = null
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        setImmersive(false)
+    }
 
-                if (streamUrl != null) {
-                    initializePlayer(streamUrl)
-                } else {
-                    showError("Nepodařilo se nalézt video stream")
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                showError("Chyba: ${e.message}")
-            } finally {
-                loadingProgress.visibility = View.GONE
-            }
+    private fun setImmersive(on: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, !on)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (on) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    private fun initializePlayer(videoUri: String) {
-        player = ExoPlayer.Builder(this).build().also { exoPlayer ->
-            playerView.player = exoPlayer
-
-            val okHttpClient = OkHttpClient.Builder()
-                .addInterceptor { chain ->
-                    val request = chain.request().newBuilder()
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                        .header("Referer", "https://bombuj.si/")
-                        .build()
-                    chain.proceed(request)
-                }
-                .build()
-
-            val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-
-            val mediaItem = MediaItem.fromUri(Uri.parse(videoUri))
-
-            if (videoUri.contains(".m3u8")) {
-                val mediaSource: MediaSource = HlsMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(mediaItem)
-                exoPlayer.setMediaSource(mediaSource)
-            } else {
-                exoPlayer.setMediaItem(mediaItem)
-            }
-
-            exoPlayer.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    showError("Chyba přehrávání: ${error.message}")
-                }
-            })
-
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }
-    }
-
-    private fun showError(message: String) {
-        loadingProgress.visibility = View.GONE
-        errorText.visibility = View.VISIBLE
-        errorText.text = message
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        webView.saveState(outState)
     }
 
     override fun onPause() {
         super.onPause()
-        player?.pause()
+        webView.onPause()
+        CookieManager.getInstance().flush() // ať zůstaneš přihlášený
     }
 
     override fun onResume() {
         super.onResume()
-        player?.play()
+        webView.onResume()
     }
 
     override fun onDestroy() {
+        webView.stopLoading()
+        webView.destroy()
         super.onDestroy()
-        player?.release()
-        player = null
     }
 }

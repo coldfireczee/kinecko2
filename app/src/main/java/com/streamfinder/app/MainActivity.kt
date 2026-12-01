@@ -2,8 +2,10 @@ package com.streamfinder.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -13,7 +15,9 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.streamfinder.app.adapter.VideoAdapter
 import com.streamfinder.app.model.VideoItem
 import com.streamfinder.app.scraper.BombujScraper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -29,18 +33,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabSeries: Button
 
     private lateinit var videoAdapter: VideoAdapter
+    private lateinit var layoutManager: LinearLayoutManager
     private val scraper = BombujScraper()
 
     private var currentCategory = "filmy"
     private var currentQuery = ""
+
+    // Stav prohlížení (bez hledání) – stránkování seznamu
+    private var currentPage = 0
+    private var hasMorePages = true
+    private var isLoading = false
+    private var loadJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         initViews()
-        setupListeners()
         setupRecyclerView()
+        setupListeners()
+
+        // Hned po spuštění ukaž nejnovější filmy, ať obrazovka není prázdná.
+        reload()
     }
 
     private fun initViews() {
@@ -55,78 +69,128 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        searchButton.setOnClickListener {
-            performSearch()
-        }
+        searchButton.setOnClickListener { submitSearch() }
 
         searchEditText.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                performSearch()
-                return@setOnEditorActionListener true
-            }
-            false
+                submitSearch()
+                true
+            } else false
         }
 
-        tabFilms.setOnClickListener {
-            currentCategory = "filmy"
-            tabFilms.setBackgroundResource(R.drawable.tab_selected)
-            tabSeries.setBackgroundResource(R.drawable.tab_unselected)
-            if (currentQuery.isNotEmpty()) performSearch()
-        }
+        tabFilms.setOnClickListener { selectCategory("filmy") }
+        tabSeries.setOnClickListener { selectCategory("serialy") }
 
-        tabSeries.setOnClickListener {
-            currentCategory = "serialy"
-            tabSeries.setBackgroundResource(R.drawable.tab_selected)
-            tabFilms.setBackgroundResource(R.drawable.tab_unselected)
-            if (currentQuery.isNotEmpty()) performSearch()
-        }
-
-        swipeRefresh.setOnRefreshListener {
-            if (currentQuery.isNotEmpty()) {
-                performSearch()
-            }
-            swipeRefresh.isRefreshing = false
-        }
+        swipeRefresh.setOnRefreshListener { reload() }
     }
 
     private fun setupRecyclerView() {
-        videoAdapter = VideoAdapter { videoItem ->
-            onVideoItemClicked(videoItem)
-        }
-        recyclerView.layoutManager = LinearLayoutManager(this)
+        videoAdapter = VideoAdapter { onVideoItemClicked(it) }
+        layoutManager = LinearLayoutManager(this)
+        recyclerView.layoutManager = layoutManager
         recyclerView.adapter = videoAdapter
+
+        // Nekonečné scrollování v režimu prohlížení
+        recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || isLoading || !hasMorePages || currentQuery.isNotEmpty()) return
+                val lastVisible = layoutManager.findLastVisibleItemPosition()
+                if (lastVisible >= videoAdapter.itemCount - 4) loadNextPage()
+            }
+        })
+    }
+
+    private fun selectCategory(category: String) {
+        if (category == currentCategory) return
+        currentCategory = category
+        val films = category == "filmy"
+        tabFilms.setBackgroundResource(if (films) R.drawable.tab_selected else R.drawable.tab_unselected)
+        tabSeries.setBackgroundResource(if (films) R.drawable.tab_unselected else R.drawable.tab_selected)
+        tabFilms.setTextColor(getColor(if (films) android.R.color.white else R.color.text_secondary))
+        tabSeries.setTextColor(getColor(if (films) R.color.text_secondary else android.R.color.white))
+        reload()
+    }
+
+    private fun submitSearch() {
+        currentQuery = searchEditText.text.toString().trim()
+        hideKeyboard()
+        reload()
+    }
+
+    /** Prázdný dotaz = seznam nejnovějších, jinak hledání. */
+    private fun reload() {
+        loadJob?.cancel()
+        isLoading = false
+        currentPage = 0
+        hasMorePages = true
+        videoAdapter.submitList(emptyList())
+
+        if (currentQuery.isEmpty()) loadNextPage() else performSearch()
+    }
+
+    private fun loadNextPage() {
+        val page = currentPage + 1
+        val category = currentCategory
+        isLoading = true
+        showLoading(firstPage = page == 1)
+
+        loadJob = lifecycleScope.launch {
+            try {
+                val items = withContext(Dispatchers.IO) {
+                    if (category == "filmy") scraper.listMovies(page) else scraper.listSeries(page)
+                }
+                val merged = (videoAdapter.currentList + items).distinctBy { it.videoUrl }
+                val added = merged.size - videoAdapter.currentList.size
+                currentPage = page
+                if (added == 0) hasMorePages = false
+
+                if (merged.isEmpty()) {
+                    showEmpty("Seznam je prázdný – web možná změnil strukturu.")
+                } else {
+                    videoAdapter.submitList(merged)
+                    showResults()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Načtení stránky $page selhalo", e)
+                if (videoAdapter.itemCount == 0) {
+                    showEmpty("Chyba při načítání: ${e.message}")
+                } else {
+                    Toast.makeText(this@MainActivity, "Chyba: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isLoading = false
+                hideLoading()
+            }
+        }
     }
 
     private fun performSearch() {
-        currentQuery = searchEditText.text.toString().trim()
-        if (currentQuery.isEmpty()) {
-            Toast.makeText(this, "Zadejte název filmu nebo seriálu", Toast.LENGTH_SHORT).show()
-            return
-        }
+        val query = currentQuery
+        val category = currentCategory
+        isLoading = true
+        showLoading(firstPage = true)
 
-        showLoading(true)
-
-        lifecycleScope.launch {
+        loadJob = lifecycleScope.launch {
             try {
                 val results = withContext(Dispatchers.IO) {
-                    when (currentCategory) {
-                        "filmy" -> scraper.searchMovies(currentQuery)
-                        "serialy" -> scraper.searchSeries(currentQuery)
-                        else -> emptyList()
-                    }
+                    if (category == "filmy") scraper.searchMovies(query) else scraper.searchSeries(query)
                 }
-
                 if (results.isEmpty()) {
-                    showEmpty("Nic nenalezeno pro \"$currentQuery\"")
+                    showEmpty("Nic nenalezeno pro \"$query\"")
                 } else {
                     videoAdapter.submitList(results)
                     showResults()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("MainActivity", "Hledání '$query' selhalo", e)
                 showEmpty("Chyba při vyhledávání: ${e.message}")
             } finally {
-                showLoading(false)
+                isLoading = false
+                hideLoading()
             }
         }
     }
@@ -139,12 +203,23 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    private fun showLoading(isLoading: Boolean) {
-        progressBar.visibility = if (isLoading) View.VISIBLE else View.GONE
-        if (isLoading) {
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(searchEditText.windowToken, 0)
+        searchEditText.clearFocus()
+    }
+
+    private fun showLoading(firstPage: Boolean) {
+        if (firstPage && !swipeRefresh.isRefreshing) {
+            progressBar.visibility = View.VISIBLE
             recyclerView.visibility = View.GONE
             emptyTextView.visibility = View.GONE
         }
+    }
+
+    private fun hideLoading() {
+        progressBar.visibility = View.GONE
+        swipeRefresh.isRefreshing = false
     }
 
     private fun showResults() {

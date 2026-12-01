@@ -68,12 +68,18 @@ cd StreamFinder
 ### 3. Build
 
 ```bash
+# Pokud nemáte gradle wrapper, vygenerujte ho:
+gradle wrapper
+
 # Debug build
 ./gradlew assembleDebug
 
 # Release build
 ./gradlew assembleRelease
 ```
+
+> **Poznámka:** GitHub Actions používá `gradle/actions/setup-gradle` a nepotřebuje wrapper.
+> Pro lokální build je potřeba vygenerovat `gradle-wrapper.jar` příkazem `gradle wrapper`.
 
 APK soubor najdete v:
 ```

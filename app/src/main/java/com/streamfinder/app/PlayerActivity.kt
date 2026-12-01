@@ -83,7 +83,7 @@ class PlayerActivity : AppCompatActivity() {
                 .addInterceptor { chain ->
                     val request = chain.request().newBuilder()
                         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                        .header("Referer", "https://bombuj.eu/")
+                        .header("Referer", "https://bombuj.si/")
                         .build()
                     chain.proceed(request)
                 }

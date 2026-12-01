@@ -333,7 +333,7 @@ class BombujScraper {
         )
 
         for (src in srcCandidates) {
-            if (src.isNotEmpty() && src.startsWith("http")) {
+            if (src != null && src.isNotEmpty() && src.startsWith("http")) {
                 return src
             }
         }
@@ -365,7 +365,7 @@ class BombujScraper {
     private fun fetchDocument(url: String): Document {
         return Jsoup.connect(url)
             .userAgent(USER_AGENT)
-            .referer(REFERER)
+            .referrer(REFERER)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
             .header("Accept-Language", "cs-CZ,cs;q=0.9,en-US;q=0.8,en;q=0.7")
             .header("Accept-Encoding", "gzip, deflate")
